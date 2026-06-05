@@ -18,13 +18,16 @@ async function seedDatabase() {
   // Seed Warden Admin Account
   const adminCount = await prisma.admin.count();
   if (adminCount === 0) {
-    await prisma.admin.create({
-      data: {
-        email: "a1boyshostel123@gmail.com",
-        password: "admin123"
-      }
-    });
-    console.log("Default admin seeded: a1boyshostel123@gmail.com / admin123");
+    const adminEmails = ["charan270206@gmail.com", "reddyavrakesh@gmail.com"];
+    for (const email of adminEmails) {
+      await prisma.admin.create({
+        data: {
+          email,
+          password: "admin123"
+        }
+      });
+    }
+    console.log("Default admins seeded.");
   }
 
   const studentCount = await prisma.student.count();
@@ -68,81 +71,35 @@ async function seedDatabase() {
     await prisma.notice.create({ data: notice });
   }
 
-  // Seed Students
-  let initialStudents: any[] = [];
-  try {
-    const data = fs.readFileSync('./prisma/students.json', 'utf8');
-    initialStudents = JSON.parse(data);
-  } catch (err) {
-    console.error("Error reading ./prisma/students.json:", err);
-  }
+  // Seed PreApproved Students
+  const preApprovedCount = await prisma.preApprovedStudent.count();
+  if (preApprovedCount === 0) {
+    let preApprovedData: any[] = [];
+    try {
+      const data = fs.readFileSync('./prisma/pre_approved_students.json', 'utf8');
+      preApprovedData = JSON.parse(data);
+    } catch (err) {
+      console.error("Error reading ./prisma/pre_approved_students.json:", err);
+    }
 
-  for (const s of initialStudents) {
-    await prisma.student.create({
-      data: {
-        id: s.id,
-        name: s.name,
-        email: s.email,
-        contact: s.contact,
-        parentName: s.parentName,
-        parentContact: s.parentContact,
-        studentType: s.studentType,
-        room: s.room,
-        year: s.year,
-        dateOfJoining: s.dateOfJoining,
-        avatarColor: s.avatarColor,
-        messEnrolled: s.messEnrolled,
-        monthlyLedger: {
-          create: s.monthlyLedger
-        },
-        transactions: {
-          create: s.transactions
+    for (const p of preApprovedData) {
+      await prisma.preApprovedStudent.create({
+        data: {
+          name: p.name,
+          phoneNo: p.phoneNo,
+          roomNo: p.roomNo
         }
-      }
-    });
+      });
+    }
+    console.log(`Seeded ${preApprovedData.length} pre-approved students.`);
   }
 
-  // Seed Feedback
-  await prisma.feedback.create({
-    data: {
-      studentName: "Aarav Patel",
-      meal: "Breakfast (Aloo Paratha)",
-      rating: 5,
-      comment: "Parathas were hot and amazing!",
-      date: "Today"
-    }
-  });
 
-  // Seed Complaints
-  await prisma.complaint.create({
-    data: {
-      studentId: "A1-2026-001",
-      studentName: "Aarav Patel",
-      category: "Plumbing",
-      room: "101",
-      title: "Bathroom tap leak",
-      description: "The faucet in the toilet drips continuously, making the floor wet.",
-      date: "2026-06-02",
-      status: "Pending"
-    }
-  });
-  await prisma.complaint.create({
-    data: {
-      studentId: "A1-2026-002",
-      studentName: "Vikram Malhotra",
-      category: "Electrical",
-      room: "102",
-      title: "Ceiling fan making clicking noises",
-      description: "The ceiling fan at regulator speed 3 makes a loud clicking noise.",
-      date: "2026-06-01",
-      status: "In Progress"
-    }
-  });
 
   // Seed initial Admin Notification
   await prisma.adminNotification.create({
     data: {
-      message: "System Initialized: 74 pre-registered students synced to the database.",
+      message: "System Initialized: Pre-approved list loaded.",
       date: "Today"
     }
   });
@@ -189,6 +146,60 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 // Auth Signup Endpoint
+app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const { email, contact, newPassword } = req.body;
+    if (!email || !contact || !newPassword) {
+      return res.status(400).json({ error: "Email, contact, and new password are required." });
+    }
+
+    const cleanEmail = email.toLowerCase().trim();
+    const cleanContact = contact.replace(/\D/g, '');
+
+    const student = await prisma.student.findUnique({ where: { email: cleanEmail } });
+    if (!student) {
+      return res.status(404).json({ error: "Student not found with this email." });
+    }
+
+    const studentContact = (student.contact || "").replace(/\D/g, '');
+    if (studentContact !== cleanContact) {
+      return res.status(401).json({ error: "Contact number does not match our records." });
+    }
+
+    await prisma.student.update({
+      where: { id: student.id },
+      data: { password: newPassword }
+    });
+
+    res.json({ success: true, message: "Password reset successful. You can now login." });
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.post('/api/auth/google', async (req, res) => {
+  try {
+    const { email, name } = req.body;
+    if (!email) return res.status(400).json({ error: "Email is required" });
+
+    // Admin logic
+    const allowedAdmins = ["charan270206@gmail.com", "reddyavrakesh@gmail.com"];
+    if (allowedAdmins.includes(email.toLowerCase().trim())) {
+      return res.json({ success: true, role: 'admin', user: { name, email } });
+    }
+
+    const student = await prisma.student.findUnique({ where: { email: email.toLowerCase().trim() } });
+    if (!student) {
+      // Needs onboarding
+      return res.json({ success: true, exists: false });
+    }
+
+    return res.json({ success: true, exists: true, role: 'student', user: student });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/auth/signup', async (req, res) => {
   try {
     const { userType, email, password, name, contact, studentType, room, year, dateOfJoining } = req.body;
@@ -199,8 +210,9 @@ app.post('/api/auth/signup', async (req, res) => {
     const cleanEmail = email.toLowerCase().trim();
 
     if (userType === 'admin') {
-      if (cleanEmail !== "a1boyshostel123@gmail.com") {
-        return res.status(400).json({ error: "Only the primary hostel email (a1boyshostel123@gmail.com) can register as Warden." });
+      const allowedAdmins = ["charan270206@gmail.com", "reddyavrakesh@gmail.com"];
+      if (!allowedAdmins.includes(cleanEmail)) {
+        return res.status(400).json({ error: "Only authorized hostel emails can register as Warden." });
       }
 
       const existingAdmin = await prisma.admin.findUnique({ where: { email: cleanEmail } });
@@ -220,6 +232,15 @@ app.post('/api/auth/signup', async (req, res) => {
       });
       return res.json({ success: true, role: 'admin', user: { email: admin.email } });
     } else {
+      // PRE-APPROVED VERIFICATION
+      const cleanContact = (contact || "").replace(/\D/g, '');
+      const allPreApproved = await prisma.preApprovedStudent.findMany();
+      const matchedPreApproved = allPreApproved.find(p => p.phoneNo.replace(/\D/g, '') === cleanContact);
+
+      if (!matchedPreApproved) {
+        return res.status(400).json({ error: "Your details are not found in the pre-approved hostel list. Please register with the exact phone number provided to the warden." });
+      }
+
       const existingStudent = await prisma.student.findUnique({ where: { email: cleanEmail } });
       if (existingStudent) {
         return res.status(400).json({ error: "Student email is already registered." });
@@ -245,14 +266,14 @@ app.post('/api/auth/signup', async (req, res) => {
       const student = await prisma.student.create({
         data: {
           id: newId,
-          name,
+          name: name || matchedPreApproved.name,
           email: cleanEmail,
           password,
           contact: contact || "+91 99999 88888",
-          parentName: `Parent of ${name}`,
+          parentName: `Parent of ${name || matchedPreApproved.name}`,
           parentContact: "+91 90000 00000",
           studentType,
-          room: isResident ? (room || "101") : "N/A",
+          room: isResident ? matchedPreApproved.roomNo : "N/A",
           year: year || "1st Year",
           dateOfJoining: dateOfJoining || "2026-01-01",
           avatarColor: "from-amber-400 to-amber-600",
@@ -345,7 +366,7 @@ app.post('/api/students', async (req, res) => {
 // Update a student record
 app.put('/api/students/:id', async (req, res) => {
   try {
-    const { name, email, contact, parentName, parentContact, studentType, room, year, dateOfJoining, monthlyLedger } = req.body;
+    const { name, email, contact, parentName, parentContact, studentType, room, year, dateOfJoining, monthlyLedger, password } = req.body;
     
     // Check if joining date or student type changed, which requires ledger re-calculation
     const existing = await prisma.student.findUnique({ where: { id: req.params.id } });
@@ -364,6 +385,7 @@ app.put('/api/students/:id', async (req, res) => {
       year,
       dateOfJoining
     };
+    if (password) dataToUpdate.password = password;
 
     if (needsLedgerReset && monthlyLedger) {
       // Clear existing ledger
@@ -407,6 +429,37 @@ app.put('/api/ledger-month/:id', async (req, res) => {
       data: { status, txRef, paymentDate }
     });
     res.json(ledger);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Add ad-hoc fine to a ledger month
+app.post('/api/ledger-month/:id/fine', async (req, res) => {
+  try {
+    const { amount, reason } = req.body;
+    const ledgerId = req.params.id;
+
+    const ledger = await prisma.ledgerMonth.findUnique({ where: { id: ledgerId } });
+    if (!ledger) return res.status(404).json({ error: "Ledger not found" });
+
+    const updatedLedger = await prisma.ledgerMonth.update({
+      where: { id: ledgerId },
+      data: { amountDue: ledger.amountDue + Number(amount) }
+    });
+
+    const tx = await prisma.transaction.create({
+      data: {
+        studentId: ledger.studentId,
+        type: `Fine: ${reason}`,
+        amount: Number(amount),
+        date: new Date().toISOString().split('T')[0],
+        ref: `FINE-${Math.floor(1000 + Math.random() * 9000)}`,
+        status: "Added"
+      }
+    });
+
+    res.json({ ledger: updatedLedger, tx });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
   }

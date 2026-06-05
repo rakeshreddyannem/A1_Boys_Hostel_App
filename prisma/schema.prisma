@@ -107,3 +107,10 @@ model Admin {
   email    String @unique
   password String
 }
+
+model PreApprovedStudent {
+  id      Int    @id @default(autoincrement())
+  name    String
+  phoneNo String
+  roomNo  String
+}

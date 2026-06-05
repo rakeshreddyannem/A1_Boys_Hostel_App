@@ -1,0 +1,17 @@
+{
+  "auth": {
+    "providers": {
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "A1 Boys Hostel",
+        "supportEmail": "charan270206@gmail.com",
+        "authorizedRedirectUris": [
+          "http://localhost:3000",
+          "http://localhost:5173",
+          "http://localhost:5000",
+          "https://a1-bosys-hostel-app.firebaseapp.com"
+        ]
+      }
+    }
+  }
+}

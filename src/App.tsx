@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { auth, googleProvider } from './firebase';
+import { signInWithPopup, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 
 // --- TYPO-TOLERANT NORMALIZATION HELPER ---
 const isAccommodation = (type: string) => {
@@ -108,7 +110,7 @@ function Footer({ onNavigate, isLoggedIn, role }) {
               <span className="flex items-center gap-2">📞 Warden 1: +91 6305188982</span>
               <span className="flex items-center gap-2">📞 Warden 2: +91 6300020173</span>
             </li>
-            <li className="flex items-center gap-2 pt-1">✉️ <a href="mailto:a1boyshostel123@gmail.com" className="hover:text-[#FFC300] transition-colors">a1boyshostel123@gmail.com</a></li>
+            <li className="flex items-center gap-2 pt-1">✉️ <a href="mailto:Charan270206@gmail.com" className="hover:text-[#FFC300] transition-colors">Charan270206@gmail.com</a></li>
           </ul>
         </div>
 
@@ -160,6 +162,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterHostelFee, setFilterHostelFee] = useState('all');
   const [filterStudentType, setFilterStudentType] = useState('all');
+  const [filterRoom, setFilterRoom] = useState('all');
   const [toasts, setToasts] = useState<any[]>([]);
   const [visualSelectedRoom, setVisualSelectedRoom] = useState('101');
   
@@ -170,6 +173,7 @@ export default function App() {
   const [isNoticeModalOpen, setIsNoticeModalOpen] = useState(false);
 
   const [loginForm, setLoginForm] = useState({ email: '', password: '', userType: 'student' });
+  const [forgotPasswordForm, setForgotPasswordForm] = useState({ email: '', contact: '', newPassword: '' });
   const [signupForm, setSignupForm] = useState({
     name: '', email: '', contact: '', password: '', userType: 'student',
     studentType: 'Accommodation & Food', room: '', year: '1st Year', dateOfJoining: '2026-01-01'
@@ -185,6 +189,7 @@ export default function App() {
     status: 'Unpaid',
     txRef: ''
   });
+  const [fineForm, setFineForm] = useState({ amount: '', reason: '' });
 
   const [noticeForm, setNoticeForm] = useState({ title: '', content: '', type: 'info' });
   const [mealRating, setMealRating] = useState({ rating: 5, comment: '', mealType: 'Breakfast' });
@@ -228,6 +233,46 @@ export default function App() {
     };
   }, [students, selectedStudentId]);
 
+  const [profileForm, setProfileForm] = useState({ contact: '', parentName: '', parentContact: '', password: '' });
+
+  useEffect(() => {
+    if (activeStudent && activeStudent.id !== "Demo") {
+      setProfileForm({
+        contact: activeStudent.contact || '',
+        parentName: activeStudent.parentName || '',
+        parentContact: activeStudent.parentContact || '',
+        password: ''
+      });
+    }
+  }, [activeStudent]);
+
+  const handleProfileUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeStudent || activeStudent.id === "Demo") return;
+    
+    try {
+      const response = await fetch(`/api/students/${activeStudent.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...activeStudent,
+          contact: profileForm.contact,
+          parentName: profileForm.parentName,
+          parentContact: profileForm.parentContact,
+          password: profileForm.password || undefined
+        })
+      });
+
+      if (!response.ok) throw new Error("Failed to update profile");
+      
+      addToast("Profile settings updated successfully!", "success");
+      setProfileForm(prev => ({ ...prev, password: '' }));
+      await loadDatabaseData();
+    } catch (err: any) {
+      addToast(err.message, "error");
+    }
+  };
+
   useEffect(() => {
     if (darkMode) {
       document.documentElement.classList.add('dark');
@@ -242,6 +287,23 @@ export default function App() {
     setTimeout(() => {
       setToasts((prev) => prev.filter(t => t.id !== id));
     }, 4000);
+  };
+
+  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!forgotPasswordForm.email) {
+      addToast("Please enter your email.", "error");
+      return;
+    }
+
+    try {
+      await sendPasswordResetEmail(auth, forgotPasswordForm.email);
+      addToast("Password reset email sent! Check your inbox.", "success");
+      setCurrentScreen('login');
+      setForgotPasswordForm({ email: '', contact: '', newPassword: '' });
+    } catch (err: any) {
+      addToast(err.message, "error");
+    }
   };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -284,6 +346,81 @@ export default function App() {
     }
   };
 
+  const handleGoogleLogin = async () => {
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const user = result.user;
+      
+      const response = await fetch('/api/auth/google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: user.email, name: user.displayName })
+      });
+      
+      if (!response.ok) throw new Error("Failed to authenticate with server");
+      
+      const data = await response.json();
+      
+      if (data.exists) {
+        setRole(data.role);
+        setIsLoggedIn(true);
+        setCurrentScreen('app');
+        if (data.role === 'admin') {
+          setActiveTab('dashboard');
+          addToast("Successfully authorized as Warden!", "success");
+        } else {
+          setSelectedStudentId(data.user.id);
+          addToast(`Welcome back, ${data.user.name}!`, "success");
+        }
+      } else {
+        // Needs onboarding
+        setSignupForm(prev => ({ ...prev, name: user.displayName || '', email: user.email || '' }));
+        setCurrentScreen('onboarding');
+      }
+    } catch (err: any) {
+      addToast(err.message, "error");
+    }
+  };
+
+  const handleOnboardingSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!signupForm.contact || !signupForm.room) {
+      addToast("Please fill in all details.", "error");
+      return;
+    }
+
+    try {
+      const response = await fetch('/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...signupForm,
+          password: signupForm.password || 'google-auth-no-password'
+        })
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || "Onboarding failed");
+      }
+
+      const data = await response.json();
+      setRole(data.role);
+      setIsLoggedIn(true);
+      setCurrentScreen('app');
+      
+      if (data.role === 'admin') {
+        setActiveTab('dashboard');
+        addToast("Warden account initialized!", "success");
+      } else {
+        setSelectedStudentId(data.user.id);
+        addToast(`Welcome ${data.user.name}, you are all set!`, "success");
+      }
+    } catch (err: any) {
+      addToast(err.message, "error");
+    }
+  };
+
   const generateMonthlyLedger = (joiningDate: string, isResident: boolean) => {
     const monthsList = [
       "January 2026", "February 2026", "March 2026", "April 2026", "May 2026", "June 2026"
@@ -308,8 +445,9 @@ export default function App() {
   const handleSignupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (signupForm.userType === 'admin' && signupForm.email.toLowerCase().trim() !== "a1boyshostel123@gmail.com") {
-      addToast("Only the primary hostel email (a1boyshostel123@gmail.com) can register as Warden.", "error");
+    const allowedAdmins = ["charan270206@gmail.com", "reddyavrakesh@gmail.com"];
+    if (signupForm.userType === 'admin' && !allowedAdmins.includes(signupForm.email.toLowerCase().trim())) {
+      addToast("Only authorized hostel emails can register as Warden.", "error");
       return;
     }
 
@@ -649,44 +787,7 @@ export default function App() {
     }
   };
 
-  const handleStudentPayMonth = async (monthLedgerId: string) => {
-    const mockRef = `UPI-A1-${Math.floor(100000 + Math.random() * 900000)}`;
-    const targetMonth = activeStudent.monthlyLedger.find((m: any) => m.id === monthLedgerId);
-    if (!targetMonth) return;
 
-    try {
-      // 1. Mark month as paid
-      const response = await fetch(`/api/ledger-month/${monthLedgerId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          status: "Paid",
-          txRef: mockRef,
-          paymentDate: new Date().toISOString().split('T')[0]
-        })
-      });
-
-      if (!response.ok) throw new Error("Ledger payment failed");
-
-      // 2. Add transaction record
-      await fetch(`/api/students/${activeStudent.id}/transactions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: `Consolidated payment: ${targetMonth.monthName}`,
-          amount: targetMonth.amountDue,
-          date: new Date().toISOString().split('T')[0],
-          ref: mockRef,
-          status: "Success"
-        })
-      });
-
-      addToast(`Month payment authorized! Reference ID: ${mockRef}`, "success");
-      await loadDatabaseData();
-    } catch (err: any) {
-      addToast(err.message, "error");
-    }
-  };
 
   const handlePostFeedback = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -930,9 +1031,11 @@ export default function App() {
         (filterStudentType === 'Accommodation & Food' && isAccommodation(student.studentType)) ||
         (filterStudentType === 'Mess Only' && !isAccommodation(student.studentType));
 
-      return matchesSearch && matchesHostel && matchesType;
+      let matchesRoom = filterRoom === 'all' || student.room === filterRoom;
+
+      return matchesSearch && matchesHostel && matchesType && matchesRoom;
     });
-  }, [students, searchQuery, filterHostelFee, filterStudentType]);
+  }, [students, searchQuery, filterHostelFee, filterStudentType, filterRoom]);
 
   const handleClearNotifications = async () => {
     try {
@@ -1034,25 +1137,7 @@ export default function App() {
                   Session: {role === 'admin' ? "Warden" : "Student Portal"}
                 </span>
                 
-                {role === 'student' && students.length > 0 && (
-                  <>
-                    <div className="h-4 w-[1px] bg-slate-800"></div>
-                    <select
-                      value={selectedStudentId}
-                      onChange={(e) => {
-                        setSelectedStudentId(e.target.value);
-                        addToast(`Switched workspace: ${students.find(s => s.id === e.target.value)?.name}`, "info");
-                      }}
-                      className="bg-transparent text-xs font-bold text-slate-300 focus:outline-none max-w-[120px] truncate cursor-pointer"
-                    >
-                      {students.map(s => (
-                        <option key={s.id} value={s.id} className="bg-slate-900 text-white text-xs">
-                          {s.name.split(' ')[0]} ({s.room === 'N/A' ? 'Mess Only' : s.room})
-                        </option>
-                      ))}
-                    </select>
-                  </>
-                )}
+
               </div>
 
               <button
@@ -1134,14 +1219,14 @@ export default function App() {
 
           <div className="text-center space-y-6 max-w-3xl mx-auto">
             <div className="inline-flex items-center gap-2 bg-amber-500/10 border border-amber-500/20 px-4 py-1.5 rounded-full text-xs font-bold text-[#FFC300]">
-              ✨ Official Database Portal for A1 Boys Hostel Students & Wardens
+              ✨ Official Portal for A1 Boys Hostel Students & Wardens
             </div>
             <h1 className="text-4xl md:text-6xl font-black tracking-tight leading-tight">
               Premium Living. <br />
               <span className="text-[#FFC300]">Smart Dining Management.</span>
             </h1>
             <p className="text-slate-500 dark:text-slate-400 text-base md:text-lg">
-              Manage student accommodation profiles, chronological monthly fees, live mess menu editors, and parent contacts synced directly to PostgreSQL database.
+              Manage student accommodation profiles, chronological monthly fees, live mess menu editors, and parent contacts securely synced.
             </p>
             
             <div className="flex flex-wrap justify-center gap-3 pt-4">
@@ -1300,29 +1385,7 @@ export default function App() {
 
             </div>
 
-            {/* Live Eco-Dining Impact Board */}
-            <div className="p-5 bg-gradient-to-tr from-slate-900 via-black to-slate-950 rounded-2xl border border-slate-800 text-white flex flex-col md:flex-row items-center justify-between gap-6 shadow-md shadow-black/10">
-              <div className="space-y-1 text-center md:text-left">
-                <span className="text-[9px] font-black uppercase text-[#FFC300] tracking-widest px-2.5 py-0.5 bg-yellow-500/10 rounded-full border border-yellow-500/20">🌱 Campus Sustainability Index</span>
-                <h4 className="text-base font-black pt-1">Kitchen Waste Minimization Ledger</h4>
-                <p className="text-[11px] text-slate-450 max-w-lg">Catering operations optimize meal portions dynamically on students opting out of meals in real-time.</p>
-              </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-6 text-center">
-                <div className="px-4 border-r border-slate-800">
-                  <span className="text-[10px] text-slate-400 block font-bold uppercase tracking-wider">Portion Skips today</span>
-                  <span className="text-lg font-black text-[#FFC300]">{stats.totalSkipsToday} skips</span>
-                </div>
-                <div className="px-4 sm:border-r border-slate-800">
-                  <span className="text-[10px] text-slate-400 block font-bold uppercase tracking-wider">Catering waste saved</span>
-                  <span className="text-lg font-black text-emerald-400">{stats.estimatedKgsSaved} kg</span>
-                </div>
-                <div className="px-4 col-span-2 sm:col-span-1">
-                  <span className="text-[10px] text-slate-400 block font-bold uppercase tracking-wider">Carbon Offset</span>
-                  <span className="text-lg font-black text-blue-400">{(stats.totalSkipsToday * 0.52).toFixed(2)} kg CO2</span>
-                </div>
-              </div>
-            </div>
 
           </div>
         </div>
@@ -1392,6 +1455,10 @@ export default function App() {
                 />
               </div>
 
+              <div className="flex justify-end -mt-2 pb-2">
+                <button type="button" onClick={() => setCurrentScreen('forgot-password')} className="text-[11px] font-bold text-slate-500 hover:text-[#FFC300] transition-colors">Forgot Password?</button>
+              </div>
+
               <button
                 type="submit"
                 className="w-full bg-[#FFC300] hover:bg-yellow-500 text-black font-extrabold py-3 rounded-xl text-xs transition-all shadow-sm"
@@ -1399,6 +1466,26 @@ export default function App() {
                 Sign In
               </button>
             </form>
+
+            <div className="relative flex items-center py-4">
+              <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
+              <span className="flex-shrink-0 mx-4 text-slate-400 text-[10px] font-bold uppercase tracking-widest">Or</span>
+              <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
+            </div>
+
+            <button
+              onClick={handleGoogleLogin}
+              type="button"
+              className="w-full bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-white border border-slate-200 dark:border-slate-700 font-extrabold py-3 rounded-xl text-xs transition-all shadow-sm flex items-center justify-center gap-2 mb-6"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
+                <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
+                <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
+                <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
+              </svg>
+              Continue with Google
+            </button>
 
             <div className="text-center">
               <span className="text-xs text-slate-500">Don't have an account? </span>
@@ -1412,6 +1499,89 @@ export default function App() {
                 Register here
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- FORGOT PASSWORD PORTAL --- */}
+      {currentScreen === 'forgot-password' && (
+        <div className="max-w-md mx-auto px-4 py-12 animate-fade-in">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-8 shadow-xl space-y-6 relative overflow-hidden">
+            <div className="text-center space-y-2 relative z-10">
+              <h2 className="text-2xl font-black">Reset Password</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Enter your email to receive a secure reset link</p>
+            </div>
+
+            <form onSubmit={handleForgotPasswordSubmit} className="space-y-4 relative z-10">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5">Registered Email</label>
+                <input
+                  type="email"
+                  required
+                  value={forgotPasswordForm.email}
+                  onChange={(e) => setForgotPasswordForm(prev => ({ ...prev, email: e.target.value }))}
+                  className="w-full border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 text-xs focus:ring-2 focus:ring-amber-500 outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full bg-[#FFC300] hover:bg-yellow-500 text-black font-extrabold py-3 rounded-xl text-xs transition-all shadow-sm mt-2"
+              >
+                Send Reset Link
+              </button>
+            </form>
+
+            <div className="text-center relative z-10">
+              <button onClick={() => setCurrentScreen('login')} className="text-xs font-bold text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors">
+                ← Back to Login
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- ONBOARDING PORTAL --- */}
+      {currentScreen === 'onboarding' && (
+        <div className="max-w-xl mx-auto px-4 py-12 animate-scale-in">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-8 shadow-xl space-y-6">
+            <div className="text-center space-y-2">
+              <h2 className="text-2xl font-black">Complete Your Profile</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Welcome {signupForm.name}! We just need a few more details to set up your hostel access.</p>
+            </div>
+
+            <form onSubmit={handleOnboardingSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5">Contact Number *</label>
+                  <input required type="text" value={signupForm.contact} onChange={e => setSignupForm(p => ({ ...p, contact: e.target.value }))} className="w-full border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 text-xs focus:ring-2 focus:ring-amber-500 outline-none" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5">Room Selection *</label>
+                  <select required value={signupForm.room} onChange={e => setSignupForm(p => ({ ...p, room: e.target.value }))} className="w-full border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 text-xs focus:ring-2 focus:ring-amber-500 outline-none appearance-none bg-transparent">
+                    <option value="" disabled>Select Room</option>
+                    {ALL_ROOMS.map(r => <option key={r} value={r}>Room {r}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5">Academic Year *</label>
+                  <select required value={signupForm.year} onChange={e => setSignupForm(p => ({ ...p, year: e.target.value }))} className="w-full border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 text-xs focus:ring-2 focus:ring-amber-500 outline-none appearance-none bg-transparent">
+                    <option value="1st Year">1st Year</option>
+                    <option value="2nd Year">2nd Year</option>
+                    <option value="3rd Year">3rd Year</option>
+                    <option value="4th Year">4th Year</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1.5">Date of Joining *</label>
+                  <input required type="date" value={signupForm.dateOfJoining} onChange={e => setSignupForm(p => ({ ...p, dateOfJoining: e.target.value }))} className="w-full border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-2.5 text-xs focus:ring-2 focus:ring-amber-500 outline-none" />
+                </div>
+              </div>
+
+              <button type="submit" className="w-full bg-[#FFC300] hover:bg-yellow-500 text-black font-extrabold py-3 rounded-xl text-xs transition-all shadow-sm mt-4">
+                Finish Registration
+              </button>
+            </form>
           </div>
         </div>
       )}
@@ -1523,19 +1693,13 @@ export default function App() {
                     </div>
 
                     <div>
-                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1.5">Joining Month *</label>
-                      <select
+                      <label className="block text-[10px] font-bold text-slate-400 uppercase mb-1.5">Date of Joining *</label>
+                      <input
+                        type="date"
                         value={signupForm.dateOfJoining}
                         onChange={(e) => setSignupForm(prev => ({ ...prev, dateOfJoining: e.target.value }))}
                         className="w-full border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-700 dark:text-slate-300"
-                      >
-                        <option value="2026-01-01">January 2026</option>
-                        <option value="2026-02-01">February 2026</option>
-                        <option value="2026-03-01">March 2026</option>
-                        <option value="2026-04-01">April 2026</option>
-                        <option value="2026-05-01">May 2026</option>
-                        <option value="2026-06-01">June 2026</option>
-                      </select>
+                      />
                     </div>
                   </div>
 
@@ -1626,6 +1790,12 @@ export default function App() {
                       <UsersIcon className="w-4 h-4" /> Student Directory
                     </button>
                     <button
+                      onClick={() => setActiveTab('rooms')}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all ${activeTab === 'rooms' ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 border-l-4 border-amber-500' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/50'}`}
+                    >
+                      <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4"><path d="M3 21h18"/><path d="M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16"/><path d="M9 21v-4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v4"/><path d="M9 7h6"/><path d="M9 11h6"/></svg> Room Allocation
+                    </button>
+                    <button
                       onClick={() => setActiveTab('financials')}
                       className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all ${activeTab === 'financials' ? 'bg-amber-50 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400 border-l-4 border-amber-500' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/50'}`}
                     >
@@ -1678,7 +1848,7 @@ export default function App() {
 
                 {/* Mobile Icons Header */}
                 <div className="flex md:hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1.5 rounded-xl mb-6 overflow-x-auto justify-between gap-1">
-                  {['dashboard', 'directory', 'financials', 'mess', 'announcements'].map(tabId => (
+                  {['dashboard', 'directory', 'rooms', 'financials', 'mess', 'announcements'].map(tabId => (
                     <button
                       key={tabId}
                       onClick={() => setActiveTab(tabId)}
@@ -1686,6 +1856,7 @@ export default function App() {
                     >
                       {tabId === 'dashboard' && <HomeIcon className="w-4 h-4" />}
                       {tabId === 'directory' && <UsersIcon className="w-4 h-4" />}
+                      {tabId === 'rooms' && <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4"><path d="M3 21h18"/><path d="M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16"/><path d="M9 21v-4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v4"/><path d="M9 7h6"/><path d="M9 11h6"/></svg>}
                       {tabId === 'financials' && <CreditCardIcon className="w-4 h-4" />}
                       {tabId === 'mess' && <UtensilsIcon className="w-4 h-4" />}
                       {tabId === 'announcements' && <BellIcon className="w-4 h-4" />}
@@ -1704,7 +1875,7 @@ export default function App() {
                         <div className="flex items-center justify-between mb-3">
                           <h4 className="text-xs font-black uppercase text-[#FFC300] flex items-center gap-2">
                             <span className="h-2 w-2 rounded-full bg-red-500 animate-ping"></span>
-                            Live Warden Notification Feed (Database Active Sync)
+                            Live Warden Notification Feed
                           </h4>
                           <button 
                             onClick={handleClearNotifications} 
@@ -1754,7 +1925,7 @@ export default function App() {
                           <p className="text-xs text-slate-500 dark:text-slate-400">Total Month-wise Pending Dues</p>
                         </div>
                         <div className="mt-3 flex items-center gap-1 text-xs text-rose-500 font-semibold">
-                          <AlertTriangleIcon className="w-3.5 h-3.5 animate-pulse" /> PostgreSQL active ledger audits
+                          <AlertTriangleIcon className="w-3.5 h-3.5 animate-pulse" /> Live active ledger audits
                         </div>
                       </div>
 
@@ -1862,7 +2033,7 @@ export default function App() {
                             placeholder="Search by student name, room, year or ID..."
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
-                            className="w-full border border-slate-200 dark:border-slate-700 rounded-xl"
+                            className="w-full pl-10 pr-4 py-2.5 border border-slate-200 dark:border-slate-700 rounded-xl bg-transparent focus:outline-none focus:ring-2 focus:ring-amber-500"
                           />
                         </div>
                         <div className="flex flex-wrap gap-2 w-full md:w-auto">
@@ -1875,7 +2046,7 @@ export default function App() {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1.5">Housing/Dining Program</label>
                           <select 
@@ -1886,6 +2057,20 @@ export default function App() {
                             <option value="all">All Admissions</option>
                             <option value="Accommodation & Food">Accommodation & Food</option>
                             <option value="Mess Only">Mess Only</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1.5">Room Number</label>
+                          <select 
+                            value={filterRoom} 
+                            onChange={(e) => setFilterRoom(e.target.value)}
+                            className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                          >
+                            <option value="all">All Rooms</option>
+                            {ALL_ROOMS.map(r => (
+                              <option key={r} value={r}>Room {r}</option>
+                            ))}
                           </select>
                         </div>
 
@@ -1971,6 +2156,74 @@ export default function App() {
                           </tbody>
                         </table>
                       </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* ROOM ALLOCATION TAB */}
+                {activeTab === 'rooms' && (
+                  <div className="space-y-6 animate-fade-in">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <h2 className="text-2xl font-black">Room Allocation & Vacancy Map</h2>
+                        <p className="text-sm text-slate-500">Live visualizer of room occupancy and empty beds.</p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                      {Object.entries(
+                        students.reduce((acc: any, student: any) => {
+                          const room = student.room || 'Unassigned';
+                          if (!acc[room]) acc[room] = [];
+                          acc[room].push(student);
+                          return acc;
+                        }, {
+                          ...Object.fromEntries(
+                            [
+                              ...Array.from({length: 10}, (_, i) => `1${(i + 1).toString().padStart(2, '0')}`),
+                              ...Array.from({length: 10}, (_, i) => `2${(i + 1).toString().padStart(2, '0')}`),
+                              ...Array.from({length: 10}, (_, i) => `3${(i + 1).toString().padStart(2, '0')}`)
+                            ].map(room => [room, []])
+                          )
+                        })
+                      ).sort((a: any, b: any) => a[0].localeCompare(b[0])).map(([room, occupants]: any) => {
+                        const capacity = 3; // Standard capacity
+                        const isFull = occupants.length >= capacity;
+                        const available = Math.max(0, capacity - occupants.length);
+
+                        return (
+                          <div key={room} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-sm space-y-4 relative overflow-hidden">
+                            {isFull && <div className="absolute top-0 right-0 w-16 h-16 bg-rose-500/10 rounded-bl-full flex items-start justify-end p-3"><span className="text-rose-500 text-[10px] font-bold">FULL</span></div>}
+                            
+                            <div className="flex justify-between items-center border-b border-slate-100 dark:border-slate-800 pb-3">
+                              <h3 className="text-xl font-black">Room {room}</h3>
+                              {!isFull && <span className="text-[10px] font-bold bg-emerald-500/10 text-emerald-500 px-2 py-1 rounded-full">{available} beds empty</span>}
+                            </div>
+
+                            <div className="space-y-3">
+                              {occupants.map((student: any) => (
+                                <div key={student.id} className="flex items-center gap-3">
+                                  <div className={`w-8 h-8 rounded-full bg-gradient-to-tr ${student.avatarColor} flex items-center justify-center text-white text-xs font-bold shadow-inner`}>
+                                    {student.name.charAt(0)}
+                                  </div>
+                                  <div>
+                                    <p className="text-sm font-bold leading-tight">{student.name}</p>
+                                    <p className="text-[10px] text-slate-500">{student.studentType}</p>
+                                  </div>
+                                </div>
+                              ))}
+                              {Array.from({ length: available }).map((_, i) => (
+                                <div key={`empty-${i}`} className="flex items-center gap-3 opacity-40 border border-dashed border-slate-300 dark:border-slate-700 p-2 rounded-xl">
+                                  <div className="w-6 h-6 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
+                                    <PlusIcon className="w-3 h-3" />
+                                  </div>
+                                  <p className="text-xs font-semibold text-slate-500">Available Bed</p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -2222,6 +2475,34 @@ export default function App() {
                     </div>
                   </div>
 
+                  {/* Profile Settings */}
+                  <div className="bg-white dark:bg-slate-900 p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm mt-8">
+                    <h3 className="font-extrabold text-lg mb-2">My Profile Settings</h3>
+                    <p className="text-xs text-slate-400 mb-6">Keep your contact and emergency details up to date.</p>
+                    
+                    <form onSubmit={handleProfileUpdate} className="space-y-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">My Contact Number</label>
+                          <input type="text" value={profileForm.contact} onChange={e => setProfileForm(p => ({ ...p, contact: e.target.value }))} className="w-full border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Parent/Guardian Name</label>
+                          <input type="text" value={profileForm.parentName} onChange={e => setProfileForm(p => ({ ...p, parentName: e.target.value }))} className="w-full border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Parent Contact Number</label>
+                          <input type="text" value={profileForm.parentContact} onChange={e => setProfileForm(p => ({ ...p, parentContact: e.target.value }))} className="w-full border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs" />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Change Password (Optional)</label>
+                          <input type="password" placeholder="Leave blank to keep current" value={profileForm.password} onChange={e => setProfileForm(p => ({ ...p, password: e.target.value }))} className="w-full border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs" />
+                        </div>
+                      </div>
+                      <button type="submit" className="mt-4 bg-[#FFC300] hover:bg-yellow-500 text-black text-xs font-bold px-5 py-2 rounded-xl transition-colors">Save Profile Changes</button>
+                    </form>
+                  </div>
+
                 </div>
 
                 {/* Right Ledger Side */}
@@ -2239,7 +2520,7 @@ export default function App() {
                           <div className="flex justify-between items-center">
                             <span className="font-bold text-xs text-slate-800 dark:text-slate-100">{month.monthName}</span>
                             <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
-                              month.status === 'Paid' ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20' : 'bg-rose-50 text-rose-600 dark:bg-rose-950/20'
+                              month.status === 'Paid' ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/20' : month.status === 'Pending Verification' ? 'bg-amber-50 text-amber-600 dark:bg-amber-950/20' : 'bg-rose-50 text-rose-600 dark:bg-rose-950/20'
                             }`}>
                               {month.status}
                             </span>
@@ -2248,12 +2529,20 @@ export default function App() {
                             <span>Amount: ₹{month.amountDue.toLocaleString()}</span>
                             {month.txRef && <span className="font-mono text-[9px] truncate max-w-[120px]">Ref: {month.txRef}</span>}
                           </div>
-                          {month.status !== 'Paid' && (
+
+                          {month.status === 'Paid' && (
                             <button
-                              onClick={() => handleStudentPayMonth(month.id)}
-                              className="mt-1 w-full bg-[#FFC300] hover:bg-yellow-500 text-black text-xs font-black py-1.5 rounded-lg shadow-sm transition-all"
+                              onClick={() => {
+                                const element = document.createElement("a");
+                                const file = new Blob([`RECEIPT: A1 BOYS HOSTEL\nName: ${activeStudent.name}\nMonth: ${month.monthName}\nAmount Paid: Rs. ${month.amountDue}\nStatus: PAID\nRef: ${month.txRef || 'N/A'}`], {type: 'text/plain'});
+                                element.href = URL.createObjectURL(file);
+                                element.download = `receipt_${activeStudent.name.replace(/\\s+/g, '_')}_${month.monthName.replace(/\\s+/g, '_')}.txt`;
+                                document.body.appendChild(element);
+                                element.click();
+                              }}
+                              className="mt-1 w-full bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold py-1.5 rounded-lg shadow-sm transition-all"
                             >
-                              Clear Dues (₹{month.amountDue.toLocaleString()})
+                              Download Ledger
                             </button>
                           )}
                         </div>
@@ -2414,19 +2703,13 @@ export default function App() {
               <div className="p-4 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-100 dark:border-slate-800 space-y-3">
                 <span className="text-[10px] font-black uppercase text-amber-500 tracking-wider block">Joining & Term Ledger</span>
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1">Date of Joining / Entry Month *</label>
-                  <select
+                  <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1">Date of Joining *</label>
+                  <input
+                    type="date"
                     value={studentForm.dateOfJoining}
                     onChange={(e) => handleStudentFormChange({ dateOfJoining: e.target.value })}
                     className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                  >
-                    <option value="2026-01-01">January 2026</option>
-                    <option value="2026-02-01">February 2026</option>
-                    <option value="2026-03-01">March 2026</option>
-                    <option value="2026-04-01">April 2026</option>
-                    <option value="2026-05-01">May 2026</option>
-                    <option value="2026-06-01">June 2026</option>
-                  </select>
+                  />
                   <span className="text-[10px] text-slate-400 mt-1 block">A1 Hostel automatically calculates and builds monthly ledger invoices beginning from this chosen date.</span>
                 </div>
               </div>
@@ -2449,62 +2732,93 @@ export default function App() {
               <button onClick={() => setIsFeeUpdateModalOpen(false)} className="text-slate-400 hover:text-slate-650">✕</button>
             </div>
 
-            <form onSubmit={handleSaveFeeUpdate} className="p-6 space-y-4">
+            <div className="p-6 space-y-6">
               
-              <div>
-                <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1">Select Month to Update</label>
-                <select 
-                  value={selectedLedgerMonthId} 
-                  onChange={(e) => handleLedgerMonthChange(e.target.value)}
-                  className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                >
-                  {feeTargetStudent.monthlyLedger.map((m: any) => (
-                    <option key={m.id} value={m.id}>
-                      {m.monthName} (Rate: ₹{m.amountDue.toLocaleString()} - {m.status})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
+              <form onSubmit={handleSaveFeeUpdate} className="space-y-4">
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1">Payment Status</label>
+                  <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1">Select Month to Update</label>
                   <select 
-                    value={ledgerMonthForm.status} 
-                    onChange={(e) => setLedgerMonthForm(prev => ({ ...prev, status: e.target.value }))}
+                    value={selectedLedgerMonthId} 
+                    onChange={(e) => handleLedgerMonthChange(e.target.value)}
                     className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                   >
-                    <option value="Paid">Paid</option>
-                    <option value="Unpaid">Unpaid</option>
+                    {feeTargetStudent.monthlyLedger.map((m: any) => (
+                      <option key={m.id} value={m.id}>
+                        {m.monthName} (Rate: ₹{m.amountDue.toLocaleString()} - {m.status})
+                      </option>
+                    ))}
                   </select>
                 </div>
-                
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1">Reference ID</label>
-                  <input 
-                    type="text" 
-                    placeholder="e.g. UPI-WDR-99"
-                    value={ledgerMonthForm.txRef} 
-                    onChange={(e) => setLedgerMonthForm(prev => ({ ...prev, txRef: e.target.value }))}
-                    className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                  />
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1">Payment Status</label>
+                    <select 
+                      value={ledgerMonthForm.status} 
+                      onChange={(e) => setLedgerMonthForm(prev => ({ ...prev, status: e.target.value }))}
+                      className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                    >
+                      <option value="Paid">Paid</option>
+                      <option value="Pending Verification">Pending Verification</option>
+                      <option value="Unpaid">Unpaid</option>
+                    </select>
+                  </div>
+                  
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-400 uppercase mb-1">Reference ID</label>
+                    <input 
+                      type="text" 
+                      placeholder="e.g. UPI-WDR-99"
+                      value={ledgerMonthForm.txRef} 
+                      onChange={(e) => setLedgerMonthForm(prev => ({ ...prev, txRef: e.target.value }))}
+                      className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                    />
+                  </div>
                 </div>
+
+                {/* Readonly Summary of target month */}
+                <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl text-xs space-y-1">
+                  <span className="font-bold block uppercase text-[10px] text-amber-500">History Log Checklist</span>
+                  <div>Monthly charge: <span className="font-bold">₹{
+                    (feeTargetStudent.monthlyLedger.find((m: any) => m.id === selectedLedgerMonthId)?.amountDue || 0).toLocaleString()
+                  }</span></div>
+                  <div>Status from joining date: <span className="font-semibold">{feeTargetStudent.dateOfJoining}</span></div>
+                </div>
+
+                <div className="pt-2 flex gap-2">
+                  <button type="submit" className="flex-1 bg-[#FFC300] hover:bg-yellow-500 text-black text-xs font-bold py-2 rounded-xl">Update Status</button>
+                  <button type="button" onClick={() => setIsFeeUpdateModalOpen(false)} className="flex-1 bg-slate-150 dark:bg-slate-850 text-slate-700 dark:text-white text-xs font-bold py-2 rounded-xl">Cancel</button>
+                </div>
+              </form>
+
+              <div className="border-t border-slate-100 dark:border-slate-800 pt-4">
+                <form onSubmit={handleAddFine} className="space-y-4">
+                  <span className="font-bold block uppercase text-[10px] text-rose-500">Ad-hoc Fines & Adjustments</span>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="col-span-2">
+                      <input 
+                        type="text" 
+                        placeholder="Reason (e.g., Late Fee)"
+                        value={fineForm.reason} 
+                        onChange={(e) => setFineForm(prev => ({ ...prev, reason: e.target.value }))}
+                        className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div className="col-span-1">
+                      <input 
+                        type="number" 
+                        placeholder="Amount (₹)"
+                        value={fineForm.amount} 
+                        onChange={(e) => setFineForm(prev => ({ ...prev, amount: e.target.value }))}
+                        className="w-full border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                      />
+                    </div>
+                  </div>
+                  <button type="submit" className="w-full bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold py-2 rounded-xl">Add Fine to Month</button>
+                </form>
               </div>
 
-              {/* Readonly Summary of target month */}
-              <div className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl text-xs space-y-1">
-                <span className="font-bold block uppercase text-[10px] text-amber-500">History Log Checklist</span>
-                <div>Monthly charge: <span className="font-bold">₹{
-                  (feeTargetStudent.monthlyLedger.find((m: any) => m.id === selectedLedgerMonthId)?.amountDue || 0).toLocaleString()
-                }</span></div>
-                <div>Status from joining date: <span className="font-semibold">{feeTargetStudent.dateOfJoining}</span></div>
-              </div>
-
-              <div className="pt-4 flex gap-2">
-                <button type="submit" className="flex-1 bg-[#FFC300] hover:bg-yellow-500 text-black text-xs font-bold py-2 rounded-xl">Update Settle Month</button>
-                <button type="button" onClick={() => setIsFeeUpdateModalOpen(false)} className="flex-1 bg-slate-150 dark:bg-slate-850 text-slate-700 dark:text-white text-xs font-bold py-2 rounded-xl">Cancel</button>
-              </div>
-            </form>
+            </div>
           </div>
         </div>
       )}
